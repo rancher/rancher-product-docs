@@ -1,4 +1,4 @@
-= Getting started with SUSE Rancher Prime
+= Getting started with {rancher-product-name}
 :description: Deploy SUSE Rancher Prime by configuring trusted supply chain access, then deploying the Kubernetes engine, Rancher Manager, and optional platform services.
 :page-languages: [en]
 :revdate: 2026-12-09
@@ -14,10 +14,11 @@ ifeval::["{build-type}" != "community"]
 :xref-feature-flags: xref:installation-and-upgrade/references/feature-flags.adoc
 :xref-air-gapped: xref:installation-and-upgrade/other-installation-methods/air-gapped/air-gapped.adoc
 :xref-air-gap-publish-images: xref:installation-and-upgrade/other-installation-methods/air-gapped/publish-images.adoc
+:xref-ha-rke2-setup: xref:installation-and-upgrade/infrastructure-setup/ha-rke2-kubernetes-cluster.adoc
 :xref-prime-overview: xref:about-rancher/prime.adoc
 endif::[]
 
-Get started with {rancher-product-name} by preparing your subscription and infrastructure. Set up the trusted supply chain, deploy a Kubernetes cluster, and install Rancher Manager. This guide helps you configure the platform and choose optional services. It also covers Prime capabilities, release and migration considerations, and support resources. Follow the links to product documentation for detailed installation instructions.
+Get started with {rancher-product-name} by preparing your subscription and infrastructure. This guide helps you configure the platform and prepares you to choose optional services. It also covers Prime capabilities, release and migration considerations, and support resources.
 
 [#_prime_overview]
 == {rancher-product-name} overview
@@ -37,8 +38,6 @@ image::suse-rancher-prime-overview.png[]
 
 [#_deployment_overview]
 == Deployment overview
-
-Complete the prerequisites section first. Then set up the trusted supply chain before you deploy the layers. Deploy each layer in sequence. Each layer prepares the foundation for the next. 
 
 . *<<_prerequisites,Prerequisites>>:* Complete the necessary prerequisites before setting up the trusted supply chain and deploying the platform layers.
 . *<<_trusted_supply_chain_setup,Trusted supply chain setup (prerequisite)>>:* Identify Prime artifact sources, obtain SCC organization registry credentials, and configure Helm repository access.
@@ -86,9 +85,9 @@ Complete these steps before you deploy the Kubernetes engine:
 |===
 | Artifact source | Artifacts | Authentication method
 
-| Prime Registry | Rancher Manager and SUSE Observability container images | SCC organization registry credentials; Rancher Manager image requirements vary by release. See <<_release_registry_behavior,registry behavior by release>>
-| Prime Artifacts URL | RKE2 and K3s binaries and air-gap tarballs; Rancher air-gap release assets | SCC organization credentials
-| Prime Helm chart repository | Rancher Manager Helm chart | SCC organization credentials
+| Prime Registry (`<rancher-prime-registry-host>`) | Rancher Manager and SUSE Observability container images | SCC organization registry credentials; Rancher Manager image requirements vary by release. See <<_release_registry_behavior,registry behavior by release>>
+| Prime Artifacts URL (`<prime-artifacts-url>`) | RKE2 and K3s binaries and air-gap tarballs; Rancher air-gap release assets | SCC organization credentials
+| Prime Helm chart repository (`<helm-chart-repo-url>`) | Rancher Manager Helm chart | SCC organization credentials
 | SUSE Application Collection (`dp.apps.rancher.io`) | Curated application charts and images | Application Collection access token or service-account token
 |===
 
@@ -116,10 +115,13 @@ Prime and Community products can use different distribution sources. Prime sourc
 | https://docs.apps.rancher.io/[SUSE Application Collection] | `dp.apps.rancher.io` OCI registry; access token or service-account token | Not applicable
 |===
 
-[#_scc_registration]
-=== SCC registration
+[#_retrieve_credentials_from_scc]
+=== Retrieve credentials and registration details from SCC
 
-Access SCC and generate registry credentials for your organization to access authenticated Prime registries. Register Rancher Manager with SCC separately for registration and support features.
+Use SUSE Customer Center (SCC) to retrieve two separate items:
+
+* Organization registry credentials for authenticated Prime registries.
+* A Rancher Manager registration code for SCC registration and support features.
 
 For comprehensive SCC registration procedures, see {xref-scc-registration}[SUSE Customer Center Registration].
 
@@ -134,37 +136,48 @@ Generate credentials in SCC to access Prime registries.
 You need these credentials to access Prime registries. They are distinct from the registration code for Rancher Manager.
 ====
 
-. Log in to SUSE Customer Center and open *Organizations*.
-. Select the organization associated with your subscription.
+. Log in to https://scc.suse.com/[SCC].
+. Open *My Organizations* and select the organization that holds the SUSE Rancher Prime subscription.
 . Open *Settings* > *Organization Credentials*.
-. Select *Generate Credentials*. Store the generated registry credentials securely.
-. Use the registry credentials to access Prime artifacts and repositories.
+. Select *Generate Credentials*.
+. Enter a descriptive label, for example `rancher-prime-registry <cluster name>`.
+. Copy the generated username and password, and store them securely.
 
 [#_obtain_rancher_manager_registration_code]
 ==== Obtain a Rancher Manager registration code
 
 Obtain a registration code from SCC to register Rancher Manager with SCC:
 
-. Log in to https://scc.suse.com/home[SUSE Customer Center].
+. Log in to https://scc.suse.com/home[SCC].
 . Navigate to *My Organizations*.
 . Select the organization that contains your {rancher-product-name} subscription.
 . Under *Organization* > *Subscriptions* > *Subscription Information*, locate your registration code.
-. Use this code only to register Rancher Manager. 
+. Store the code securely and use it only to register Rancher Manager.
 
 [#_helm_repository_configuration]
 === Configure the Prime Helm repository
 
-Add the Prime chart repository to Helm.
+Configure Helm to access the Prime chart repository before you install Rancher Manager.
 
-. Add and update the Prime chart repository:
+. Add the Prime chart repository:
 +
 [,bash]
 ----
 helm repo add rancher-prime <helm-chart-repo-url>
+----
++
+. Update your local Helm repository index:
++
+[,bash]
+----
 helm repo update
 ----
 +
+.Prime Helm chart repository URL
+[IMPORTANT]
+====
 Replace `<helm-chart-repo-url>` with the URL of the Prime Helm chart repository. Get the Prime Helm chart repository URL from the SCC-authenticated https://scc.suse.com/rancher-docs/rancherprime/latest/en/reference-guide.html[Prime-only reference guide].
+====
 
 [#_verify_helm_repository_access]
 ==== Verify access to the Prime Helm repository
@@ -182,9 +195,10 @@ Successful output shows available {rancher-product-name} chart versions. If the 
 [#_application_collection_registry_authentication]
 === Application Collection registry authentication
 
-Authenticate Helm to SUSE Application Collection before you install charts from its OCI registry. This step is required when you pull any chart from `dp.apps.rancher.io`. In this guide, that typically includes cert-manager and can also include optional platform-service charts.
+Authenticate Helm to SUSE Application Collection before you install charts from its OCI registry. This step is required when you pull any chart from `dp.apps.rancher.io`.
 
-. Follow the https://docs.apps.rancher.io/get-started/authentication[Application Collection authentication instructions], then log in with your username and access token or service-account credentials:
+. Follow the https://docs.apps.rancher.io/get-started/authentication[Application Collection get-started authentication guide].
+. Log in with your username and access token or service-account credentials:
 +
 [,bash]
 ----
@@ -192,12 +206,6 @@ helm registry login dp.apps.rancher.io \
   -u <username-or-service-account-username> \
   -p <access-token-or-service-account-token>
 ----
-
-// Remove note?
-[NOTE]
-====
-This login lets Helm pull charts but does not authenticate image pulls by workloads running in the cluster. For cert-manager, create an Application Collection image pull secret in the `cert-manager` namespace and reference it in the chart values. Other charts also need a secret in the workload namespace when their pods pull images from Application Collection. For the cert-manager procedure and FIPS chart option, see {xref-install-rancher}#_4_install_cert_manager[the cert-manager installation instructions].
-====
 
 // Check term usage for Artifacts, shortname vs long name (i.e. RKE2 vs SUSE Rancher Prime: RKE2 (RKE2))
 [#_layer_1_kubernetes_engine]
@@ -208,22 +216,20 @@ This layer deploys your Kubernetes cluster with Prime-specific features enabled.
 [#_understanding_rke2_for_prime]
 === Understanding RKE2 for Prime
 
-RKE2 (Rancher Kubernetes Engine v2) is a hardened Kubernetes distribution that SUSE maintains. The Prime registry setting directs RKE2 to use Prime images and chart values.
+RKE2 (Rancher Kubernetes Engine v2) is a hardened Kubernetes distribution that SUSE maintains. An {rke2-product-name} deployment uses artifacts from the Prime Artifacts URL and images from the Prime registry.
 
-For complete RKE2 installation procedures, see {xref-rke2-setup}[Setting up RKE2 for Rancher].
+For complete {rke2-product-name} installation procedures, see {xref-rke2-setup}[Setting up RKE2 for Rancher].
 
 [#_installing_rke2_with_prime_configuration]
 === Installing RKE2 with Prime configuration
 
 Install RKE2 using the Prime Artifacts URL and the installation procedure in {xref-rke2-setup}[Setting up RKE2 for Rancher]. Apply the Prime registry setting to every server node before you start RKE2 for the first time.
 
-Use the Prime Artifacts URL from the SCC-authenticated reference guide when you install RKE2:
-
 [,bash]
 ----
 curl -sfL https://get.rke2.io/ | sudo \
-  INSTALL_RKE2_ARTIFACT_URL=<PRIME-ARTIFACTS-URL>/rke2 \
-  INSTALL_RKE2_VERSION="<VERSION>" sh -
+  INSTALL_RKE2_ARTIFACT_URL=<prime-artifacts-url>/rke2 \
+  INSTALL_RKE2_VERSION="<rke2-version>" sh -
 ----
 
 Use the setting that matches your RKE2 release:
@@ -232,30 +238,30 @@ Use the setting that matches your RKE2 release:
 | RKE2 release | Setting in `/etc/rancher/rke2/config.yaml` | Purpose
 
 | May 2026 releases and later, including 1.36.1+rke2r2, 1.35.5+rke2r2, 1.34.8+rke2r2, and 1.33.11+rke2r2 | `prime: true` | Uses Prime images and chart values.
-| April 2026 releases and earlier | `system-default-registry: <rancher-prime-registry>` | Uses the Prime registry for images.
+| April 2026 releases and earlier | `system-default-registry: <rancher-prime-registry-host>` | Uses the Prime registry for images.
 |===
 
-For current supported versions and installation options, follow the https://www.suse.com/suse-rancher/support-matrix[support matrix] and https://documentation.suse.com/cloudnative/rke2/latest/en/introduction.html[RKE2 documentation].
+For current supported versions and installation options, follow the https://www.suse.com/suse-rancher/support-matrix[support matrix] and https://documentation.suse.com/cloudnative/rke2/latest/en/introduction.html[{rke2-product-name} documentation].
 
 [#_verification_layer_1]
 === Verification procedures
 
 After RKE2 deployment:
 
-. Verify cluster health: 
+* Verify cluster health: 
 +
 [,sh]
 ----
 kubectl get nodes
 ----
-. Test cluster API connectivity: 
+* Test cluster API connectivity: 
 +
 [,sh]
 ----
 kubectl cluster-info
 ----
 
-If any verification fails, review the {xref-rke2-setup}[RKE2 setup guide] for troubleshooting steps.
+If any verification fails, review the {xref-rke2-setup}[{rke2-product-name} setup guide] for troubleshooting steps.
 
 [#_layer_2_rancher_manager]
 == Layer 2: Rancher Manager
@@ -269,24 +275,20 @@ A Rancher Manager deployment becomes SUSE Rancher Prime when you install it from
 
 Before you install Rancher Manager:
 
-* Verify your RKE2 cluster is healthy (see Layer 1 verification).
+* Verify your RKE2 cluster is healthy (see <<_verification_layer_1,Layer 1 verification>>).
 * Confirm that you have the SCC organization registry credentials that you generated during trusted supply chain setup.
 * Prepare your DNS hostname for the Rancher Manager UI.
-* Review infrastructure requirements and certificate requirements.
-
-For detailed prerequisites and planning, see {xref-install-rancher}[Installing Rancher on a Kubernetes Cluster].
+* Review {xref-ha-rke2-setup}[infrastructure requirements] and {xref-install-rancher}#_3_choose_your_ssl_configuration[certificate requirements].
 
 [#_create_prime_registry_pull_secret]
 ==== Create the Prime registry pull secret
 
-{rancher-product-name} v2.16.1 is published in both open and authenticated locations. The default installation uses the open location and does not require this secret. To use the authenticated location, create the secret as described here.
-
-The following table summarizes the server image locations and credential requirements for Rancher Prime v2.16.1.
+In {rancher-product-name} v2.16.1, the Rancher Manager server image is published in both open and authenticated locations. The default installation uses the open location and does not require this secret.
 
 [#_release_registry_behavior]
 .SUSE Rancher Prime registry behavior
 |===
-| Rancher Prime version | Open location | Authenticated location | SCC credentials required for server image
+| {rancher-product-name} version | Open location | Authenticated location | SCC credentials required for server image
 
 | v2.16.1
 | Yes
@@ -294,13 +296,10 @@ The following table summarizes the server image locations and credential require
 | No by default; yes when using the authenticated location
 |===
 
-Create the secret after deploying Layer 1 and configuring `kubectl` for the target cluster.
-
-If the `cattle-system` namespace already exists, skip the namespace creation command.
+If you use the authenticated location in v2.16.1, create this secret after you deploy Layer 1 and configure `kubectl` for the target cluster.
 
 [,sh]
 ----
-kubectl create namespace cattle-system
 # Create a Kubernetes secret for registry authentication
 # Note: 'docker-registry' is the Kubernetes secret type (works with containerd)
 kubectl create secret docker-registry \
@@ -318,16 +317,23 @@ kubectl create secret docker-registry \
 === Installing Rancher Manager with the Prime chart
 
 Use Helm to install Rancher Manager from the Prime chart repository, which is accessible with SCC organization credentials. For complete prerequisites, TLS configuration, and cert-manager steps, see {xref-install-rancher}[Installing Rancher on a Kubernetes Cluster].
-// Link to Pull Rancher Prime from the authenticated registry (v2). guide 
 . {xref-install-rancher}#_4_install_cert_manager[Install cert-manager] when Rancher Manager manages TLS certificates. If your environment manages TLS externally, cert-manager may not be required.
 . If you use the authenticated server image location for {rancher-product-name} v2.16.1, create the <<_create_prime_registry_pull_secret,{rancher-product-name} registry pull secret>> before installation.
+. Create the `cattle-system` namespace:
++
+[,sh]
+----
+kubectl create namespace cattle-system
+----
++
+If the `cattle-system` namespace already exists, skip this command.
 . Install the chart from the Prime repository:
 +
 [,sh]
 ----
 helm install rancher rancher-prime/rancher \
   --namespace cattle-system \
-  --set hostname=<rancher.example.com>
+  --set hostname=<rancher-hostname>
 ----
 +
 . If you use the authenticated server image location, append this option to the `helm install` command:
@@ -337,7 +343,7 @@ helm install rancher rancher-prime/rancher \
 --set 'imagePullSecrets[0].name=rancher-prime-registry'
 ----
 + 
-. For early switch instructions for v2.16.1, see the SCC-authenticated guide, "Pull Rancher Prime from the authenticated registry (v2)." 
+. For early switch details for v2.16.1, see the SCC-authenticated guide, "Pull Rancher Prime from the authenticated registry (v2)." 
 +
 .Prime registry access in v2.16.1
 [IMPORTANT]
@@ -352,7 +358,7 @@ After you install Rancher Manager:
 
 * Access the Rancher UI: `https://rancher.example.com`
 * Verify the local cluster shows "Active" status.
-* Check Rancher system pods: 
+* Check Rancher Manager system pods: 
 +
 [,sh]
 ----
