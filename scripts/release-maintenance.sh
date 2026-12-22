@@ -17,7 +17,6 @@ DOCS_REPO_PATH=${DOCS_REPO_PATH%/scripts}
 
 # --- Global Variables ---
 VERSION=""
-TAG_VERSION=""
 RELEASE_DATE=""
 ADAPTER_VERSION=""
 WEBHOOK_VERSION=""
@@ -36,22 +35,23 @@ Usage: $(basename "$0") [OPTIONS]
 This script automates the process of release maintenance for Rancher docs.
 
 Examples:
-  Provide a version to automatically fetch component versions from the release branch:
-    $ ./scripts/$(basename "$0") -v v2.14.1 -d "2026-05-27"
-
-  Or, provide a git tag to derive the version and fetch component versions from the tag:
-    $ ./scripts/$(basename "$0") -t v2.14.1-rc1 -d "2026-05-27"
+  Provide a version to automatically fetch component versions:
+    - v2.15 and earlier: from release.yaml on the dev-vX.Y branch in rancher/charts.
+    - v2.16 and later: from build.yaml on the release/vX.Y branch in rancher/rancher
+      (falls back to main if the release branch does not exist yet). The branch HEAD
+      is a snapshot, so it can be ahead of the release being documented.
+    $ ./scripts/$(basename "$0") -v v2.15.3 -d "2026-11-03"
+    $ ./scripts/$(basename "$0") -v v2.16.1 -d "2026-12-16"
 
   Or, provide the version and component versions manually:
-    $ ./scripts/$(basename "$0") -v v2.14.1 -d "2026-05-27" -a v107.0.1+up8.0.0 -w v0.9.2 -T 108.0.4+up0.25.4-rc.1 -F 108.0.2+up0.14.2
+    $ ./scripts/$(basename "$0") -v v2.15.3 -d "2026-10-28" -a 110.0.1+up10.0.1 -w 0.11.4 -T 110.0.4+up0.27.4-rc.0 -F 110.0.3+up0.16.3-rc.2
+    $ ./scripts/$(basename "$0") -v v2.16.1 -d "2026-12-16" -w 0.12.2 -T 111.0.1+up0.28.1 -F 111.0.2+up0.17.1
 
 Options:
-  -v <version>          The new Rancher version (e.g., v2.14.1). (Required if -t is not used)
-  -d <date>             The release date (e.g., "2026-05-27"). (Required)
-  -t <tag>              A git tag from rancher/rancher repository (e.g., v2.14.1-rc1).
-                        If used, the version is derived from the tag, and component versions are fetched from GitHub.
-  -a <adapter_version>  The corresponding CSP adapter version. (Required for manual mode)
-  -w <webhook_version>  The corresponding webhook version. (Required for manual mode)
+  -v <version>          The new Rancher version (e.g., v2.15.3). (Required)
+  -d <date>             The release date (e.g., "2026-11-03"). (Required)
+  -a <adapter_version>  The corresponding CSP adapter version (e.g., 110.0.1+up10.0.1). (Required for manual mode in v2.15 and earlier)
+  -w <webhook_version>  The corresponding webhook version (e.g., 0.11.4). (Required for manual mode)
   -T <turtles_version>  The corresponding Turtles version. (Required for manual mode)
   -F <fleet_version>    The corresponding Fleet version. (Required for manual mode)
 
@@ -67,7 +67,6 @@ parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -v) VERSION="$2"; shift 2 ;;
-      -t) TAG_VERSION="$2"; shift 2 ;;
       -d) RELEASE_DATE="$2"; shift 2 ;;
       -a) ADAPTER_VERSION="$2"; shift 2 ;;
       -w) WEBHOOK_VERSION="$2"; shift 2 ;;
@@ -84,7 +83,7 @@ parse_args() {
 # Validate that required inputs have been provided and are in the correct format.
 validate_inputs() {
   local valid=true
-  if [[ -z "$VERSION" ]]; then echo "Error: Version is required. Use -v or -t."; valid=false; fi
+  if [[ -z "$VERSION" ]]; then echo "Error: Version is required. Use -v."; valid=false; fi
   if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "Error: Version format must be vX.Y.Z."; valid=false; fi
   if [[ -z "$RELEASE_DATE" ]]; then echo "Error: Release date is required."; valid=false; fi
   if ! date -d "$RELEASE_DATE" >/dev/null 2>&1; then echo "Error: Invalid date format for '$RELEASE_DATE'."; valid=false; fi
@@ -95,13 +94,34 @@ validate_inputs() {
   fi
 }
 
+# Check whether CSP adapter is supported for the given minor version (<= v2.15).
+is_csp_adapter_supported() {
+  local minor="$1" # e.g. "v2.15" or "v2.16"
+  local highest
+  highest=$(printf '%s\n%s\n' "$minor" "v2.15" | sort -V | tail -n1)
+  [[ "$highest" == "v2.15" ]]
+}
+
+# Check whether the version still uses the legacy rancher/charts layout (<= v2.15).
+# Starting with v2.16, release.yaml is gone from rancher/charts, so component
+# versions come from build.yaml in rancher/rancher instead.
+uses_legacy_charts_layout() {
+  local minor="$1" # e.g. "v2.15" or "v2.16"
+  local highest
+  highest=$(printf '%s\n%s\n' "$minor" "v2.15" | sort -V | tail -n1)
+  [[ "$highest" == "v2.15" ]]
+}
+
 # Validate that all component versions are provided in manual mode.
 validate_manual_inputs() {
+  local minor_ver="$1"
   local valid=true
-  if [[ -z "$ADAPTER_VERSION" ]]; then echo "Error: Adapter version is required when not fetching from GitHub."; valid=false; fi
-  if [[ -z "$WEBHOOK_VERSION" ]]; then echo "Error: Webhook version is required when not fetching from GitHub."; valid=false; fi
-  if [[ -z "$TURTLES_VERSION" ]]; then echo "Error: Turtles version is required when not fetching from GitHub."; valid=false; fi
-  if [[ -z "$FLEET_VERSION" ]]; then echo "Error: Fleet version is required when not fetching from GitHub."; valid=false; fi
+  if is_csp_adapter_supported "$minor_ver" && [[ -z "$ADAPTER_VERSION" ]]; then
+    echo "Error: Adapter version is required for ${minor_ver} when not fetching automatically."; valid=false
+  fi
+  if [[ -z "$WEBHOOK_VERSION" ]]; then echo "Error: Webhook version is required when not fetching automatically."; valid=false; fi
+  if [[ -z "$TURTLES_VERSION" ]]; then echo "Error: Turtles version is required when not fetching automatically."; valid=false; fi
+  if [[ -z "$FLEET_VERSION" ]]; then echo "Error: Fleet version is required when not fetching automatically."; valid=false; fi
 
   if ! "$valid"; then
     echo
@@ -109,38 +129,312 @@ validate_manual_inputs() {
   fi
 }
 
-# Fetch and parse build.yaml from GitHub.
-fetch_build_yaml() {
-  local build_yaml_url="$1"
-  local source_desc="$2"
+# Fetch and parse component versions from rancher/charts repository (v2.15 and earlier).
+fetch_charts_data_legacy() {
+  local charts_branch="$1"
+  local minor_ver="$2"
 
-  echo "-> Fetching versions from GitHub ${source_desc}..."
-  local build_yaml_content
-  # Use curl to fetch the content. -sS for silent with errors, -f for fail-fast, -L to follow redirects.
-  build_yaml_content=$(curl -sSfL "$build_yaml_url")
-  if [[ $? -ne 0 ]] || [[ -z "$build_yaml_content" ]]; then
-      echo "Error: Failed to fetch or empty content from $build_yaml_url" >&2
-      exit 1
+  echo "-> Fetching versions from rancher/charts branch: ${charts_branch}..."
+
+  local release_yaml_url="https://raw.githubusercontent.com/rancher/charts/refs/heads/${charts_branch}/release.yaml"
+  local release_yaml_content
+  release_yaml_content=$(curl -sSfL "$release_yaml_url")
+  if [[ $? -ne 0 ]] || [[ -z "$release_yaml_content" ]]; then
+    echo "Error: Failed to fetch or empty content from $release_yaml_url" >&2
+    exit 1
   fi
 
-  # Parse YAML content using grep and awk. This is simple and avoids extra dependencies.
-  WEBHOOK_VERSION=$(echo "$build_yaml_content" | awk '/^webhookVersion:/ {print $2}')
-  ADAPTER_VERSION=$(echo "$build_yaml_content" | awk '/^cspAdapterMinVersion:/ {print $2}')
-  TURTLES_VERSION=$(echo "$build_yaml_content" | awk '/^turtlesVersion:/ {print $2}')
-  FLEET_VERSION=$(echo "$build_yaml_content" | awk '/^fleetVersion:/ {print $2}')
+  # Extract the first entry for each component from release.yaml
+  local webhook_raw fleet_raw turtles_raw
+  webhook_raw=$(echo "$release_yaml_content" | awk '/^rancher-webhook:/{p=1; next} p && /^[a-zA-Z0-9_-]+:/{p=0} p && /^[[:space:]]*- /{print $2; exit}')
+  fleet_raw=$(echo "$release_yaml_content" | awk '/^fleet:/{p=1; next} p && /^[a-zA-Z0-9_-]+:/{p=0} p && /^[[:space:]]*- /{print $2; exit}')
+  turtles_raw=$(echo "$release_yaml_content" | awk '/^rancher-turtles:/{p=1; next} p && /^[a-zA-Z0-9_-]+:/{p=0} p && /^[[:space:]]*- /{print $2; exit}')
 
-  if [[ -z "$WEBHOOK_VERSION" ]] || [[ -z "$ADAPTER_VERSION" ]]; then
-      echo "Error: Could not parse webhookVersion or cspAdapterMinVersion from build.yaml" >&2
-      exit 1
+  if [[ -z "$webhook_raw" ]]; then
+    echo "Error: Could not parse rancher-webhook from release.yaml" >&2
+    exit 1
   fi
-  echo "  - Found Webhook Version: ${WEBHOOK_VERSION}"
-  echo "  - Found Adapter Version: ${ADAPTER_VERSION}"
+
+  # For rancher-webhook: from e.g. 110.0.4+up0.11.4-rc.6 extract 0.11.4
+  local webhook_clean="${webhook_raw##*+up}"
+  WEBHOOK_VERSION="${webhook_clean%%-rc*}"
+  FLEET_VERSION="$fleet_raw"
+  TURTLES_VERSION="$turtles_raw"
+
+  echo "  - Found Webhook Version: ${WEBHOOK_VERSION} (from ${webhook_raw})"
   if [[ -n "$TURTLES_VERSION" ]]; then
     echo "  - Found Turtles Version: ${TURTLES_VERSION}"
   fi
   if [[ -n "$FLEET_VERSION" ]]; then
     echo "  - Found Fleet Version: ${FLEET_VERSION}"
   fi
+
+  # CSP adapter is dropped in v2.16+, only extract from index.yaml for <= v2.15
+  if is_csp_adapter_supported "$minor_ver"; then
+    local index_yaml_url="https://raw.githubusercontent.com/rancher/charts/refs/heads/${charts_branch}/index.yaml"
+    echo "-> Fetching rancher-csp-adapter version from rancher/charts index.yaml..."
+    local index_yaml_content
+    index_yaml_content=$(curl -sSfL "$index_yaml_url")
+    if [[ $? -ne 0 ]] || [[ -z "$index_yaml_content" ]]; then
+      echo "Error: Failed to fetch or empty content from $index_yaml_url" >&2
+      exit 1
+    fi
+
+    ADAPTER_VERSION=$(echo "$index_yaml_content" | awk '
+      /^  rancher-csp-adapter:/ { in_chart=1; next }
+      in_chart && /^  [a-zA-Z0-9_-]+:/ { in_chart=0 }
+      in_chart && /^[[:space:]]*version:/ && !ver {
+        gsub(/["\047]/, "", $2)
+        ver=$2
+      }
+      END { print ver }
+    ')
+    if [[ -z "$ADAPTER_VERSION" ]]; then
+      echo "Error: Could not parse rancher-csp-adapter version from index.yaml" >&2
+      exit 1
+    fi
+    echo "  - Found Adapter Version: ${ADAPTER_VERSION}"
+  else
+    echo "  - Skipping Adapter Version (rancher-csp-adapter dropped in ${minor_ver})"
+    ADAPTER_VERSION=""
+  fi
+}
+
+# Append a Markdown bullet to the file named in NOTES_FILE, if it is set.
+# The workflow uses it to show in the pull request where the component versions came from.
+note() {
+  [[ -n "${NOTES_FILE:-}" ]] || return 0
+  printf -- '- %s\n' "$*" >> "$NOTES_FILE" 2>/dev/null || true
+}
+
+# Print a warning to stderr, and add it to the notes for the pull request.
+warn() {
+  echo "Warning: $*" >&2
+  note "Warning: $*"
+}
+
+# Check whether a chart version is a prerelease (-rc, -alpha, or -beta).
+is_prerelease() {
+  [[ "$1" == *-rc* || "$1" == *-alpha* || "$1" == *-beta* ]]
+}
+
+# Strip prerelease markers from a chart version, for example
+# 111.0.3+up0.12.3-rc.1 becomes 111.0.3+up0.12.3.
+strip_prerelease() {
+  local version="$1"
+  local main="${version%%+*}"
+  local meta=""
+  if [[ "$version" == *+* ]]; then
+    meta="+${version#*+}"
+  fi
+  local marker
+  for marker in -rc -alpha -beta; do
+    main="${main%%${marker}*}"
+    meta="${meta%%${marker}*}"
+  done
+  echo "${main}${meta}"
+}
+
+# Exit with an error if a value parsed from build.yaml has unexpected characters.
+# These values end up in ex commands, sed, and the pull request description.
+require_safe_value() {
+  local name="$1"
+  local value="$2"
+  if [[ -n "$value" ]] && [[ ! "$value" =~ ^[0-9A-Za-z.+_-]+$ ]]; then
+    echo "Error: Unexpected characters in ${name} ('${value}') from build.yaml." >&2
+    echo "       Provide the component versions manually with -w, -T, and -F." >&2
+    exit 1
+  fi
+}
+
+# Extract the value of a top-level key from a flat YAML document (no yq needed).
+get_build_yaml_key() {
+  local content="$1"
+  local key="$2"
+  awk -F': *' -v k="$key" '$1==k {print $2; exit}' <<< "$content" | tr -d "\"' \r"
+}
+
+# Fetch build.yaml from a branch of rancher/rancher. Print its content, or nothing on failure.
+fetch_rancher_build_yaml() {
+  local ref="$1"
+  curl -sSfL --max-time 30 "https://raw.githubusercontent.com/rancher/rancher/refs/heads/${ref}/build.yaml" 2>/dev/null || true
+}
+
+# Call curl against api.github.com. GITHUB_TOKEN (or GH_TOKEN) is sent when set, because
+# unauthenticated requests share a low rate limit on hosted CI runners. Only use this
+# wrapper for api.github.com URLs, never for other hosts, so the token is not sent elsewhere.
+# It does not follow redirects, so the token cannot be forwarded to another host.
+curl_github_api() {
+  local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+  local -a auth=()
+  if [[ -n "$token" ]]; then
+    auth=(-H "Authorization: Bearer ${token}")
+  fi
+  curl --max-time 20 ${auth[@]+"${auth[@]}"} "$@"
+}
+
+# List the stable rancher-webhook chart versions that rancher/charts has on its staging branch
+# for a Rancher minor (v2.16 uses chart major 111), oldest first. The result is in
+# STAGED_STABLE_WEBHOOKS. On failure, return 1 and set STAGING_LOOKUP_ERROR.
+# Results are set in globals because a command substitution would lose them.
+STAGED_STABLE_WEBHOOKS=""
+STAGING_LOOKUP_ERROR=""
+list_staged_stable_webhooks() {
+  local minor_ver="$1" # e.g. "v2.16"
+  STAGED_STABLE_WEBHOOKS=""
+  STAGING_LOOKUP_ERROR=""
+
+  if [[ ! "$minor_ver" =~ ^v2\.([0-9]+)$ ]]; then
+    STAGING_LOOKUP_ERROR="unsupported minor version ${minor_ver}"
+    return 1
+  fi
+  # Chart major versions follow the Rancher minor: v2.15 uses 110, v2.16 uses 111.
+  local chart_major=$(( 10#${BASH_REMATCH[1]} + 95 ))
+
+  local body_file http_code
+  body_file=$(mktemp)
+  http_code=$(curl_github_api -sS -o "$body_file" -w '%{http_code}' \
+    -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/repos/rancher/charts/contents/entries/rancher-webhook?ref=staging" 2>/dev/null) || http_code="000"
+  if [[ "$http_code" != "200" ]]; then
+    rm -f "$body_file"
+    STAGING_LOOKUP_ERROR="HTTP ${http_code}"
+    return 1
+  fi
+
+  local versions
+  versions=$(awk -F'"' '$2=="name" {print $4}' "$body_file" \
+    | sed -n 's/\.yaml$//p' \
+    | grep -E "^${chart_major}\.[0-9A-Za-z.+_-]+\$" \
+    | grep -vE -- '-(rc|alpha|beta)' \
+    | sort -V || true)
+  rm -f "$body_file"
+
+  if [[ -z "$versions" ]]; then
+    STAGING_LOOKUP_ERROR="no stable ${chart_major}.x versions found"
+    return 1
+  fi
+  STAGED_STABLE_WEBHOOKS="$versions"
+}
+
+# Fetch and parse component versions from build.yaml in rancher/rancher (v2.16 and later).
+# release.yaml no longer exists in rancher/charts, and the charts catalog cannot tell which
+# chart versions ship in a given Rancher release. Tags are pushed after this script runs,
+# so use the release branch, and fall back to main if the minor is not branched yet.
+#
+# build.yaml mirrors the newest chart version staged, release candidates included. Only the
+# webhook version is shown in full in the docs, so when its pin is a prerelease, prefer the
+# stable version on the staging branch of rancher/charts. Fleet and Turtles are reduced to
+# vX.Y, so a prerelease suffix does not change them.
+fetch_build_yaml_data() {
+  local minor_ver="$1" # e.g. "v2.16"
+  local ref="release/${minor_ver}"
+  local build_yaml_content
+
+  # Start fresh so a re-run does not duplicate notes.
+  if [[ -n "${NOTES_FILE:-}" ]]; then
+    : > "$NOTES_FILE" 2>/dev/null || true
+  fi
+
+  echo "-> Fetching versions from rancher/rancher build.yaml on branch: ${ref}..."
+  build_yaml_content=$(fetch_rancher_build_yaml "$ref")
+
+  if [[ -z "$build_yaml_content" ]]; then
+    warn "Branch '${ref}' not found in rancher/rancher. Falling back to 'main'."
+    ref="main"
+    build_yaml_content=$(fetch_rancher_build_yaml "$ref")
+  fi
+
+  if [[ -z "$build_yaml_content" ]]; then
+    echo "Error: Failed to fetch build.yaml from rancher/rancher (branches release/${minor_ver} and main)." >&2
+    echo "       Provide the component versions manually with -w, -T, and -F." >&2
+    exit 1
+  fi
+
+  # Sanity check: the branch should build charts from the dev or release branch of this minor.
+  local charts_branch
+  charts_branch=$(get_build_yaml_key "$build_yaml_content" "chartDefaultBranch")
+  if [[ -n "$charts_branch" ]] && [[ ! "$charts_branch" =~ ^(dev|release)-${minor_ver}$ ]]; then
+    if [[ "$ref" == "main" ]]; then
+      echo "Error: main in rancher/rancher targets '${charts_branch}', not ${minor_ver}." >&2
+      echo "       Provide the component versions manually with -w, -T, and -F." >&2
+      exit 1
+    fi
+    warn "chartDefaultBranch is '${charts_branch}' on ${ref}, which does not match ${minor_ver}."
+  fi
+
+  # Report the exact commit so reviewers can trace the values. Non-fatal.
+  local sha
+  sha=$(curl_github_api -sSf -H "Accept: application/vnd.github.sha" \
+    "https://api.github.com/repos/rancher/rancher/commits/${ref}" 2>/dev/null || true)
+  if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    sha=""
+  fi
+  echo "  - Source: rancher/rancher ${ref}${sha:+ @ ${sha:0:9}} (branch HEAD, may be ahead of the release)"
+  note "Component versions: rancher/rancher \`${ref}\`${sha:+ at \`${sha:0:9}\`} (branch HEAD, can be ahead of the release)"
+
+  local webhook_raw fleet_raw turtles_raw
+  webhook_raw=$(get_build_yaml_key "$build_yaml_content" "webhookVersion")
+  fleet_raw=$(get_build_yaml_key "$build_yaml_content" "fleetVersion")
+  turtles_raw=$(get_build_yaml_key "$build_yaml_content" "turtlesVersion")
+
+  require_safe_value "webhookVersion" "$webhook_raw"
+  require_safe_value "fleetVersion" "$fleet_raw"
+  require_safe_value "turtlesVersion" "$turtles_raw"
+
+  if [[ -z "$webhook_raw" ]]; then
+    echo "Error: Could not parse webhookVersion from build.yaml on ${ref}." >&2
+    echo "       Provide the component versions manually with -w, -T, and -F." >&2
+    exit 1
+  fi
+
+  # Pick the chart version to take the webhook version from.
+  local webhook_chart="$webhook_raw"
+  local webhook_source="build.yaml pin ${webhook_raw}"
+  if is_prerelease "$webhook_raw"; then
+    local pin_base
+    pin_base=$(strip_prerelease "$webhook_raw")
+    if list_staged_stable_webhooks "$minor_ver"; then
+      if grep -Fxq -- "$pin_base" <<< "$STAGED_STABLE_WEBHOOKS"; then
+        # The stable version of the pinned prerelease exists, same as stripping the suffix.
+        webhook_chart="$pin_base"
+        webhook_source="stable version on staging, build.yaml pins ${webhook_raw}"
+      else
+        webhook_chart=$(tail -n1 <<< "$STAGED_STABLE_WEBHOOKS")
+        webhook_source="latest stable version on staging, build.yaml pins ${webhook_raw}"
+        warn "build.yaml pins webhook ${webhook_raw}, a prerelease with no stable version on staging yet. Using the latest stable version ${webhook_chart}. If ${VERSION} ships the newer one, pass -w, -T, and -F."
+      fi
+    else
+      webhook_chart="$pin_base"
+      webhook_source="build.yaml pin ${webhook_raw} with the prerelease suffix stripped"
+      warn "Could not list stable rancher-webhook versions on staging (${STAGING_LOOKUP_ERROR}). Using build.yaml pin ${webhook_raw} with the prerelease suffix stripped. Verify the webhook version for ${VERSION}."
+    fi
+  fi
+
+  # For rancher-webhook: from e.g. 111.0.2+up0.12.2 extract 0.12.2
+  local webhook_clean="${webhook_chart##*+up}"
+  WEBHOOK_VERSION="${webhook_clean%%-rc*}"
+  FLEET_VERSION="$fleet_raw"
+  TURTLES_VERSION="$turtles_raw"
+
+  echo "  - Found Webhook Version: ${WEBHOOK_VERSION} (${webhook_source})"
+  note "Webhook: \`${WEBHOOK_VERSION}\` (${webhook_source})"
+  if [[ -n "$TURTLES_VERSION" ]]; then
+    echo "  - Found Turtles Version: ${TURTLES_VERSION}"
+    note "Turtles: \`${TURTLES_VERSION}\` (build.yaml pin)"
+  else
+    warn "Could not parse turtlesVersion from build.yaml. Turtles will not be updated."
+  fi
+  if [[ -n "$FLEET_VERSION" ]]; then
+    echo "  - Found Fleet Version: ${FLEET_VERSION}"
+    note "Fleet: \`${FLEET_VERSION}\` (build.yaml pin)"
+  else
+    warn "Could not parse fleetVersion from build.yaml. Fleet will not be updated."
+  fi
+
+  # rancher-csp-adapter is dropped in v2.16+
+  echo "  - Skipping Adapter Version (rancher-csp-adapter dropped in ${minor_ver})"
+  ADAPTER_VERSION=""
 }
 
 # Execute a command.
@@ -327,12 +621,6 @@ main() {
 
   parse_args "$@"
 
-  # If a tag is provided without an explicit version, derive the version from the tag.
-  if [[ -n "$TAG_VERSION" ]] && [[ -z "$VERSION" ]]; then
-    VERSION=${TAG_VERSION%%-*}
-    echo "-> Derived version from tag: ${VERSION}"
-  fi
-
   # Sync webhook availability with new version availability. This simplifies input
   # by only requiring one set of availability flags (prime/community).
   local WEBHOOK_PRIME_AVAIL=$NEW_CURRENT_PRIME_AVAIL
@@ -348,17 +636,17 @@ main() {
   minor_version_no_v=$(echo "$version_no_v" | cut -d. -f1,2)
   local minor_version_with_v="v${minor_version_no_v}"
 
-  # Fetch versions from GitHub tag or release branch, or use manual inputs
-  if [[ -n "$TAG_VERSION" ]]; then
-    local build_yaml_url="https://raw.githubusercontent.com/rancher/rancher/refs/tags/${TAG_VERSION}/build.yaml"
-    fetch_build_yaml "$build_yaml_url" "tag: ${TAG_VERSION}"
-  elif [[ -z "$ADAPTER_VERSION" ]] && [[ -z "$WEBHOOK_VERSION" ]]; then
-    local release_branch="release/${minor_version_with_v}"
-    local build_yaml_url="https://raw.githubusercontent.com/rancher/rancher/refs/heads/${release_branch}/build.yaml"
-    fetch_build_yaml "$build_yaml_url" "release branch: ${release_branch}"
+  # Fetch versions from release branch in rancher/charts, or use manual inputs
+  if [[ -z "$ADAPTER_VERSION" ]] && [[ -z "$WEBHOOK_VERSION" ]]; then
+    if uses_legacy_charts_layout "$minor_version_with_v"; then
+      local charts_branch="dev-${minor_version_with_v}"
+      fetch_charts_data_legacy "$charts_branch" "$minor_version_with_v"
+    else
+      fetch_build_yaml_data "$minor_version_with_v"
+    fi
   else
     echo "-> Using manually provided component versions..."
-    validate_manual_inputs
+    validate_manual_inputs "$minor_version_with_v"
   fi
 
   # Calculate final turtles version
@@ -441,10 +729,15 @@ main() {
     local base_path="${locale_dir}/pages"
     all_files+=(
       "${base_path}/release-notes.adoc"
-      "${base_path}/installation-and-upgrade/hosted-kubernetes/cloud-marketplace/aws/install-adapter.adoc"
       "${base_path}/security/rancher-webhook/rancher-webhook.adoc"
       "${base_path}/faq/deprecated-features.adoc"
     )
+
+    if is_csp_adapter_supported "$minor_version_with_v"; then
+      all_files+=(
+        "${base_path}/installation-and-upgrade/hosted-kubernetes/cloud-marketplace/aws/install-adapter.adoc"
+      )
+    fi
   done
 
   for file in "${all_files[@]}"; do
@@ -565,8 +858,10 @@ main() {
     fi
   fi
 
-  local adapter_row
-  adapter_row="| ${VERSION}"$'\n'"| v${ADAPTER_VERSION#v}"$'\n'
+  local adapter_row=""
+  if is_csp_adapter_supported "$minor_version_with_v"; then
+    adapter_row="| ${VERSION}"$'\n'"| v${ADAPTER_VERSION#v}"$'\n'
+  fi
 
   local webhook_version_clean="${WEBHOOK_VERSION##*up}"
   webhook_version_clean="${webhook_version_clean%%-rc*}"
@@ -583,7 +878,9 @@ main() {
 
     # Update the specific AsciiDoc files for the current locale with the new version rows and notes
     update_release_notes "${base_path}/release-notes.adoc" "$VERSION" "$new_current_prime_mark" "$new_current_community_mark"
-    update_matrix "${base_path}/installation-and-upgrade/hosted-kubernetes/cloud-marketplace/aws/install-adapter.adoc" "\/\/ DO NOT EDIT THIS LINE, REQUIRED BY RELEASE SCRIPT\." "$adapter_row"
+    if is_csp_adapter_supported "$minor_version_with_v"; then
+      update_matrix "${base_path}/installation-and-upgrade/hosted-kubernetes/cloud-marketplace/aws/install-adapter.adoc" "\/\/ DO NOT EDIT THIS LINE, REQUIRED BY RELEASE SCRIPT\." "$adapter_row"
+    fi
     update_matrix "${base_path}/security/rancher-webhook/rancher-webhook.adoc" "\/\/ DO NOT EDIT THIS LINE, REQUIRED BY RELEASE SCRIPT\." "$webhook_row"
     update_matrix "${base_path}/faq/deprecated-features.adoc" "\/\/ DO NOT EDIT THIS LINE, REQUIRED BY RELEASE SCRIPT\." "$deprecated_row"
   done
