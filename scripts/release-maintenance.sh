@@ -102,6 +102,12 @@ is_csp_adapter_supported() {
   [[ "$highest" == "v2.15" ]]
 }
 
+# Check whether the version uses the split Prime/Community layout (>= v2.16).
+is_split_release_model() {
+  local minor="$1" # e.g. "v2.15" or "v2.16"
+  ! is_csp_adapter_supported "$minor"
+}
+
 # Check whether the version still uses the legacy rancher/charts layout (<= v2.15).
 # Starting with v2.16, release.yaml is gone from rancher/charts, so component
 # versions come from build.yaml in rancher/rancher instead.
@@ -506,9 +512,22 @@ update_release_notes_block() {
     past_block="${past_block}"$'\n'
   fi
 
+  local minor_ver
+  minor_ver=$(echo "${version#v}" | cut -d. -f1,2)
+  minor_ver="v${minor_ver}"
+
   # Create the new current version entry.
   local new_current_block
-  new_current_block=$(cat <<EOF
+  if is_split_release_model "$minor_ver"; then
+    new_current_block=$(cat <<EOF
+| ${version}
+| ${rn_link}
+| N/A
+
+EOF
+)
+  else
+    new_current_block=$(cat <<EOF
 | ${version}
 | ${rn_link}
 | N/A
@@ -517,11 +536,22 @@ update_release_notes_block() {
 
 EOF
 )
+  fi
 
   # Atomically update the file: insert past version and replace current version.
   local ex_cmd
-  # Only add the past block if it's not empty
-  if [[ -n "$past_block" ]]; then
+  # Only add the past block if it's not empty and the past marker exists
+  if [[ -n "$past_block" ]] && grep -q "//.*${past_marker}\." "$file"; then
+    # Uncomment the past versions table if it is commented out (v2.16+)
+    sed -i \
+      -e '/\/\/ TODO: uncomment table when/d' \
+      -e '/\/\/ TODO$/d' \
+      -e 's@^// \(\[#_past_versions\]\)@\1@' \
+      -e 's@^// \(== .*\)@\1@' \
+      -e 's@^// \(|===\)@\1@' \
+      -e 's@^// \(| .*\)@\1@' \
+      "$file"
+
     ex_cmd=$(cat <<EOF
 /\/\/.*${past_marker}\./a
 ${past_block}
@@ -534,7 +564,7 @@ x
 EOF
 )
   else
-    # If there's no past block to add, just update the current version block.
+    # If there's no past block to add or no past marker, just update the current version block.
     ex_cmd=$(cat <<EOF
 /\/\/.*${current_marker}\./+1,/\/\/.*${current_end_marker}\./-1d
 /\/\/.*${current_marker}\./a
@@ -562,12 +592,16 @@ update_release_notes() {
   fi
 
   # Update Product block
-  update_release_notes_block "$file" "$version" "$new_prime_mark" "$new_community_mark" \
-    "CURRENT VERSION" "CURRENT VERSION END" "PAST VERSIONS" "$product_rn_link"
+  if [[ "$NEW_CURRENT_PRIME_AVAIL" == "y" ]]; then
+    update_release_notes_block "$file" "$version" "$new_prime_mark" "$new_community_mark" \
+      "CURRENT VERSION" "CURRENT VERSION END" "PAST VERSIONS" "$product_rn_link"
+  fi
 
   # Update Community block
-  update_release_notes_block "$file" "$version" "$new_prime_mark" "$new_community_mark" \
-    "CURRENT COMMUNITY VERSION" "CURRENT COMMUNITY VERSION END" "PAST COMMUNITY VERSIONS" "https://github.com/rancher/rancher/releases/tag/${version}[GitHub Release]"
+  if [[ "$NEW_CURRENT_COMMUNITY_AVAIL" == "y" ]]; then
+    update_release_notes_block "$file" "$version" "$new_prime_mark" "$new_community_mark" \
+      "CURRENT COMMUNITY VERSION" "CURRENT COMMUNITY VERSION END" "PAST COMMUNITY VERSIONS" "https://github.com/rancher/rancher/releases/tag/${version}[GitHub Release]"
+  fi
 }
 
 # Update a simple compatibility matrix file.
@@ -575,6 +609,11 @@ update_matrix() {
   local file="$1"
   local header_pattern="$2"
   local new_row="$3"
+
+  # Check if the block exists in the file before trying to update it.
+  if ! grep -q "${header_pattern}" "$file"; then
+    return 0
+  fi
   
   echo "-> Updating matrix in $file"
   local ex_cmd
@@ -621,6 +660,16 @@ main() {
 
   parse_args "$@"
 
+  local version_no_v="${VERSION#v}"
+  local minor_version_no_v
+  minor_version_no_v=$(echo "$version_no_v" | cut -d. -f1,2)
+  local minor_version_with_v="v${minor_version_no_v}"
+
+  if is_split_release_model "$minor_version_with_v" && [[ "$VERSION" != *.0 ]]; then
+    # There are no Community releases beyond x.y.0
+    NEW_CURRENT_COMMUNITY_AVAIL="n"
+  fi
+
   # Sync webhook availability with new version availability. This simplifies input
   # by only requiring one set of availability flags (prime/community).
   local WEBHOOK_PRIME_AVAIL=$NEW_CURRENT_PRIME_AVAIL
@@ -631,10 +680,6 @@ main() {
   # Prepare variables
   local iso_date
   iso_date=$(date -d "$RELEASE_DATE" "+%Y-%m-%d")
-  local version_no_v="${VERSION#v}"
-  local minor_version_no_v
-  minor_version_no_v=$(echo "$version_no_v" | cut -d. -f1,2)
-  local minor_version_with_v="v${minor_version_no_v}"
 
   # Fetch versions from release branch in rancher/charts, or use manual inputs
   if [[ -z "$ADAPTER_VERSION" ]] && [[ -z "$WEBHOOK_VERSION" ]]; then
@@ -709,6 +754,27 @@ main() {
   local antora_file_community="${DOCS_REPO_PATH}/community-docs/${minor_version_with_v}/antora.yml"
   local antora_file_community_latest="${DOCS_REPO_PATH}/community-docs/latest/antora.yml"
   local antora_file_srfa="${DOCS_REPO_PATH}/versions/${minor_version_with_v}/antora-yml/antora-srfa.yml"
+
+  # Collect antora-*.yml and antora.yml files in versions/${minor_version_with_v}
+  local versions_antora_files=()
+  local -A seen_antora_files=()
+  local candidate_patterns=(
+    "${DOCS_REPO_PATH}/versions/${minor_version_with_v}/antora-yml"/antora-*.yml
+    "${DOCS_REPO_PATH}/versions/${minor_version_with_v}"/antora-*.yml
+    "${DOCS_REPO_PATH}/versions/${minor_version_with_v}/antora.yml"
+  )
+  for pattern in "${candidate_patterns[@]}"; do
+    for f in $pattern; do
+      if [[ -f "$f" ]]; then
+        local real_f
+        real_f=$(realpath "$f")
+        if [[ -z "${seen_antora_files["$real_f"]:-}" ]]; then
+          seen_antora_files["$real_f"]=1
+          versions_antora_files+=("$f")
+        fi
+      fi
+    done
+  done
 
   # Define path to the modules directory where locales are stored
   local modules_path="${DOCS_REPO_PATH}/versions/${minor_version_with_v}/modules"
@@ -788,27 +854,19 @@ main() {
     existing_community_patch=$(awk '/^\s*current-patch-version:/ {print $2}' "$antora_file_community" | tr -d '[:space:]')
   fi
 
-  if [[ "$NEW_CURRENT_PRIME_AVAIL" == "y" && "$NEW_CURRENT_COMMUNITY_AVAIL" == "n" ]]; then
-    # Strip 'v' prefix
-    if [[ -f "$antora_file_versions" ]]; then
-      update_antora_attr "$antora_file_versions" "current-patch-version" "$current_patch_version"
-    fi
-    if [[ -f "$antora_file_srfa" ]]; then
-      update_antora_attr "$antora_file_srfa" "current-patch-version" "$current_patch_version"
-    fi
-  else
-    if [[ -f "$antora_file_versions" && -f "$antora_file_community" ]]; then
-      update_antora_attr "$antora_file_versions" "current-patch-version" "$current_patch_version"
-      update_antora_attr "$antora_file_community" "current-patch-version" "$current_patch_version"
-    fi
-    if [[ -f "$antora_file_srfa" ]]; then
-      update_antora_attr "$antora_file_srfa" "current-patch-version" "$current_patch_version"
-    fi
+  # Only update antora-*.yml / antora.yml in the /versions directory if product=y
+  if [[ "${NEW_CURRENT_PRIME_AVAIL,,}" == "y" ]]; then
+    for f in "${versions_antora_files[@]}"; do
+      update_antora_attr "$f" "current-patch-version" "$current_patch_version"
+    done
   fi
 
-  # Update page-target-edit-version in community-docs/${minor_version_with_v}/antora.yml
-  if [[ -f "$antora_file_community" ]]; then
-    update_antora_attr "$antora_file_community" "page-target-edit-version" "\"${minor_version_with_v}\""
+  # Only update community-docs/<version>/antora.yml if community=y
+  if [[ "${NEW_CURRENT_COMMUNITY_AVAIL,,}" == "y" ]]; then
+    if [[ -f "$antora_file_community" ]]; then
+      update_antora_attr "$antora_file_community" "current-patch-version" "$current_patch_version"
+      update_antora_attr "$antora_file_community" "page-target-edit-version" "\"${minor_version_with_v}\""
+    fi
   fi
 
   # Determine latest non-prerelease minor version under community-docs/ and update community-docs/latest/antora.yml
@@ -866,7 +924,11 @@ main() {
   local webhook_version_clean="${WEBHOOK_VERSION##*up}"
   webhook_version_clean="${webhook_version_clean%%-rc*}"
   local webhook_row
-  webhook_row="| ${VERSION}"$'\n'"| v${webhook_version_clean}"$'\n'"| ${webhook_prime_mark}"$'\n'"| ${webhook_community_mark}"$'\n'
+  if is_split_release_model "$minor_version_with_v"; then
+    webhook_row="| ${VERSION}"$'\n'"| v${webhook_version_clean}"$'\n'
+  else
+    webhook_row="| ${VERSION}"$'\n'"| v${webhook_version_clean}"$'\n'"| ${webhook_prime_mark}"$'\n'"| ${webhook_community_mark}"$'\n'
+  fi
 
   local deprecated_row
   deprecated_row="| https://github.com/rancher/rancher/releases/tag/${VERSION}[${version_no_v}]"$'\n'"| ${iso_date}"$'\n'
@@ -881,8 +943,32 @@ main() {
     if is_csp_adapter_supported "$minor_version_with_v"; then
       update_matrix "${base_path}/installation-and-upgrade/hosted-kubernetes/cloud-marketplace/aws/install-adapter.adoc" "\/\/ DO NOT EDIT THIS LINE, REQUIRED BY RELEASE SCRIPT\." "$adapter_row"
     fi
-    update_matrix "${base_path}/security/rancher-webhook/rancher-webhook.adoc" "\/\/ DO NOT EDIT THIS LINE, REQUIRED BY RELEASE SCRIPT\." "$webhook_row"
-    update_matrix "${base_path}/faq/deprecated-features.adoc" "\/\/ DO NOT EDIT THIS LINE, REQUIRED BY RELEASE SCRIPT\." "$deprecated_row"
+
+    if is_split_release_model "$minor_version_with_v"; then
+      # Update Product block
+      if [[ "$NEW_CURRENT_PRIME_AVAIL" == "y" ]]; then
+        local prod_pattern="\/\/.*PRODUCT\."
+        if ! grep -q "$prod_pattern" "${base_path}/security/rancher-webhook/rancher-webhook.adoc"; then
+          prod_pattern="\/\/ DO NOT EDIT THIS LINE, REQUIRED BY RELEASE SCRIPT\."
+        fi
+        update_matrix "${base_path}/security/rancher-webhook/rancher-webhook.adoc" "$prod_pattern" "$webhook_row"
+
+        prod_pattern="\/\/.*PRODUCT\."
+        if ! grep -q "$prod_pattern" "${base_path}/faq/deprecated-features.adoc"; then
+          prod_pattern="\/\/ DO NOT EDIT THIS LINE, REQUIRED BY RELEASE SCRIPT\."
+        fi
+        update_matrix "${base_path}/faq/deprecated-features.adoc" "$prod_pattern" "$deprecated_row"
+      fi
+
+      # Update Community block
+      if [[ "$NEW_CURRENT_COMMUNITY_AVAIL" == "y" ]]; then
+        update_matrix "${base_path}/security/rancher-webhook/rancher-webhook.adoc" "\/\/.*COMMUNITY\." "$webhook_row"
+        update_matrix "${base_path}/faq/deprecated-features.adoc" "\/\/.*COMMUNITY\." "$deprecated_row"
+      fi
+    else
+      update_matrix "${base_path}/security/rancher-webhook/rancher-webhook.adoc" "\/\/ DO NOT EDIT THIS LINE, REQUIRED BY RELEASE SCRIPT\." "$webhook_row"
+      update_matrix "${base_path}/faq/deprecated-features.adoc" "\/\/ DO NOT EDIT THIS LINE, REQUIRED BY RELEASE SCRIPT\." "$deprecated_row"
+    fi
   done
 
   echo "✅ All tasks completed."
